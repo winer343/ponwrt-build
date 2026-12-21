@@ -1,0 +1,109 @@
+name: Build PonWrt HG5585F
+
+# 用法：
+#   1. 在自己的 GitHub 账号下建一个空仓库（私有即可），把本文件放到 .github/workflows/build-hg5585f.yml
+#   2. 仓库页面 → Actions → 左侧 "Build PonWrt HG5585F" → Run workflow → 选设备 → 运行
+#   3. 约 60–120 分钟后，在运行记录的 Artifacts 里下载 ponwrt-hg5585f-*.zip
+# 说明：编译的是 pbs05/ponwrt 的 master 最新代码，不需要 fork 上游。
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: '目标设备 profile'
+        required: true
+        default: 'fiberhome_hg5585f-ct'
+        type: choice
+        options:
+          - fiberhome_hg5585f-ct
+          - fiberhome_hg5585f-ct-usb-sfp
+          - fiberhome_hg5585f-cu
+          - fiberhome_hg5585f-cu-usb-sfp
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: 释放磁盘空间
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: true
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool lib32gcc-s1 \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev \
+            lld llvm lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync \
+            scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd \
+            zlib1g-dev zstd
+
+      - name: 拉取 PonWrt master
+        run: |
+          git clone --depth 1 https://github.com/pbs05/ponwrt.git openwrt
+          cd openwrt
+          echo "编译的提交：" && git log -1 --format='%h %ad %s' --date=iso
+
+      - name: 更新 feeds
+        working-directory: openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 生成配置（只编目标设备）
+        working-directory: openwrt
+        env:
+          DEV: ${{ inputs.device }}
+        run: |
+          cp configs/an7581.config .config
+
+          # 1) 先把所有机型的老开关关掉
+          sed -i -E 's|^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_([^=]+)=y$|# CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_\1 is not set|' .config
+
+          # 2) 再打开目标机型
+          sed -i "s|^# CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${DEV} is not set$|CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${DEV}=y|" .config
+
+          make defconfig
+
+          echo "=== 本次会编译的机型 ==="
+          grep -E '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y' .config || {
+            echo "!! 没有匹配到机型，检查 device 名称是否拼写正确"; exit 1; }
+
+      - name: 下载源码包
+        working-directory: openwrt
+        run: |
+          make download -j8 || make download -j4 || make download -j1
+
+      - name: 编译
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: 收集产物
+        run: |
+          mkdir -p out
+          cp openwrt/bin/targets/airoha/an7581/*.itb out/ 2>/dev/null || true
+          cp openwrt/bin/targets/airoha/an7581/sha256sums out/ 2>/dev/null || true
+          ls -lh out
+          test -n "$(ls -A out)" || { echo "没有产物，编译失败"; exit 1; }
+
+      - name: 上传固件
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-hg5585f-${{ inputs.device }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
