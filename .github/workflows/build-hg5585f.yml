@@ -111,19 +111,18 @@ jobs:
 
           make defconfig
 
-          # 4) 纯净版：去掉 passwall / rclone / tcpdump 等大体积或重依赖插件
+          # 4) 纯净版：去掉 passwall / rclone / tcpdump 等重依赖插件
           if [ "$FLAVOR" = "clean" ]; then
-            for pkg in luci-app-passwall luci-app-rclone tcpdump tcpdump-mini haproxy nginx-ssl-util; do
+            for pkg in luci-app-passwall luci-app-passwall2 luci-app-rclone tcpdump tcpdump-mini haproxy rclone rclone-ng rclone-webui-react; do
               sed -i "s|^CONFIG_PACKAGE_${pkg}=y$|# CONFIG_PACKAGE_${pkg} is not set|" .config
+              sed -i "s|^CONFIG_PACKAGE_${pkg}-.*=y$|# & is not set|" .config
             done
-            cat >> .config <<'EOF'
-# CONFIG_PACKAGE_luci-app-passwall is not set
-# CONFIG_PACKAGE_luci-app-rclone is not set
-# CONFIG_PACKAGE_tcpdump is not set
-# CONFIG_PACKAGE_haproxy is not set
-EOF
             make defconfig
             echo "已生成纯净版配置"
+            echo "=== 纯净版包数 ==="
+            grep -c '^CONFIG_PACKAGE_.*=y' .config
+            echo "=== passwall 残留检查（应为空）==="
+            grep -E '^CONFIG_PACKAGE_.*(passwall|rclone)=y$' .config || echo "OK: 已清空"
           fi
 
           echo "=== 本次会编译的机型 ==="
