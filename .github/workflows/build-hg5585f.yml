@@ -34,6 +34,14 @@ on:
         options:
           - 'no'
           - 'yes'
+      flavor:
+        description: '版本类型：full=默认全量  clean=纯净版（去掉 passwall/rclone/tcpdump 等插件）'
+        required: true
+        default: 'full'
+        type: choice
+        options:
+          - 'full'
+          - 'clean'
 
 jobs:
   build:
@@ -83,6 +91,7 @@ jobs:
         env:
           DEV: ${{ inputs.device }}
           WITH_RUST: ${{ inputs.with_rust }}
+          FLAVOR: ${{ inputs.flavor }}
         run: |
           cp configs/an7581.config .config
 
@@ -101,6 +110,21 @@ jobs:
           fi
 
           make defconfig
+
+          # 4) 纯净版：去掉 passwall / rclone / tcpdump 等大体积或重依赖插件
+          if [ "$FLAVOR" = "clean" ]; then
+            for pkg in luci-app-passwall luci-app-rclone tcpdump tcpdump-mini haproxy nginx-ssl-util; do
+              sed -i "s|^CONFIG_PACKAGE_${pkg}=y$|# CONFIG_PACKAGE_${pkg} is not set|" .config
+            done
+            cat >> .config <<'EOF'
+# CONFIG_PACKAGE_luci-app-passwall is not set
+# CONFIG_PACKAGE_luci-app-rclone is not set
+# CONFIG_PACKAGE_tcpdump is not set
+# CONFIG_PACKAGE_haproxy is not set
+EOF
+            make defconfig
+            echo "已生成纯净版配置"
+          fi
 
           echo "=== 本次会编译的机型 ==="
           grep -E '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y' .config || {
