@@ -3,8 +3,15 @@ name: Build PonWrt HG5585F
 # 用法：
 #   1. 在自己的 GitHub 账号下建一个空仓库（私有即可），把本文件放到 .github/workflows/build-hg5585f.yml
 #   2. 仓库页面 → Actions → 左侧 "Build PonWrt HG5585F" → Run workflow → 选设备 → 运行
-#   3. 约 60–120 分钟后，在运行记录的 Artifacts 里下载 ponwrt-hg5585f-*.zip
+#   3. 约 40–90 分钟后，在运行记录的 Artifacts 里下载 ponwrt-hg5585f-*.zip
 # 说明：编译的是 pbs05/ponwrt 的 master 最新代码，不需要 fork 上游。
+#
+# v2 变更（2026-12-22）：
+#   - 关闭 passwall 的 Shadowsocks-Rust 组件：它会把整套 Rust 交叉工具链拉进来，
+#     4 核 runner 上光 rustc 就要 3 小时以上，是上次 5h50m 超时的元凶。
+#     Xray / SingBox / V2ray-plugin 等 Go 系组件仍然保留，passwall 仍可用。
+#   - 超时上限提到 360 分钟（GitHub 免费 runner 硬上限）。
+#   - 去掉 `|| make -j1 V=s` 兜底：报错立刻失败，不再默默串行重编拖时间。
 
 on:
   workflow_dispatch:
@@ -12,18 +19,26 @@ on:
       device:
         description: '目标设备 profile'
         required: true
-        default: 'fiberhome_hg5585f-ct'
+        default: 'fiberhome_hg5585f-cu'
         type: choice
         options:
           - fiberhome_hg5585f-ct
           - fiberhome_hg5585f-ct-usb-sfp
           - fiberhome_hg5585f-cu
           - fiberhome_hg5585f-cu-usb-sfp
+      with_rust:
+        description: '是否保留 Shadowsocks-Rust（会多花 3 小时以上，默认否）'
+        required: true
+        default: 'no'
+        type: choice
+        options:
+          - 'no'
+          - 'yes'
 
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 360
 
     steps:
       - name: 释放磁盘空间
@@ -67,6 +82,7 @@ jobs:
         working-directory: openwrt
         env:
           DEV: ${{ inputs.device }}
+          WITH_RUST: ${{ inputs.with_rust }}
         run: |
           cp configs/an7581.config .config
 
@@ -76,11 +92,25 @@ jobs:
           # 2) 再打开目标机型
           sed -i "s|^# CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${DEV} is not set$|CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_${DEV}=y|" .config
 
+          # 3) 默认关掉 Shadowsocks-Rust（会拖入整套 Rust 工具链）
+          if [ "$WITH_RUST" != "yes" ]; then
+            for opt in luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server; do
+              sed -i "s|^CONFIG_PACKAGE_${opt}=y$|# CONFIG_PACKAGE_${opt} is not set|" .config
+            done
+            echo "已关闭 Shadowsocks-Rust 组件"
+          fi
+
           make defconfig
 
           echo "=== 本次会编译的机型 ==="
           grep -E '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y' .config || {
             echo "!! 没有匹配到机型，检查 device 名称是否拼写正确"; exit 1; }
+
+          echo "=== 启用的软件包数量 ==="
+          grep -c '^CONFIG_PACKAGE_.*=y' .config
+
+          echo "=== Rust 组件自检（应为空）==="
+          grep -E '^CONFIG_PACKAGE_.*[Rr]ust.*=y$' .config || echo "OK: 没有 Rust 包"
 
       - name: 下载源码包
         working-directory: openwrt
@@ -90,7 +120,8 @@ jobs:
       - name: 编译
         working-directory: openwrt
         run: |
-          make -j$(nproc) || make -j1 V=s
+          nproc
+          make -j$(nproc) V=s
 
       - name: 收集产物
         run: |
