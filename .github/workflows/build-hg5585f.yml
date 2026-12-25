@@ -1,17 +1,15 @@
 name: Build PonWrt HG5585F
 
 # 用法：
-#   1. 在自己的 GitHub 账号下建一个空仓库（私有即可），把本文件放到 .github/workflows/build-hg5585f.yml
-#   2. 仓库页面 → Actions → 左侧 "Build PonWrt HG5585F" → Run workflow → 选设备 → 运行
-#   3. 约 40–90 分钟后，在运行记录的 Artifacts 里下载 ponwrt-hg5585f-*.zip
-# 说明：编译的是 pbs05/ponwrt 的 master 最新代码，不需要 fork 上游。
+#   1. 仓库页面 → Actions → 左侧 "Build PonWrt HG5585F" → Run workflow → 选设备/版本 → 运行
+#   2. 约 40–90 分钟后，在运行记录的 Artifacts 里下载 ponwrt-hg5585f-*.zip
+# 说明：编译的是 pbs05/ponwrt master 最新代码，并叠加 turbo 1.4GHz 超频补丁。
 #
-# v2 变更（2026-12-22）：
-#   - 关闭 passwall 的 Shadowsocks-Rust 组件：它会把整套 Rust 交叉工具链拉进来，
-#     4 核 runner 上光 rustc 就要 3 小时以上，是上次 5h50m 超时的元凶。
-#     Xray / SingBox / V2ray-plugin 等 Go 系组件仍然保留，passwall 仍可用。
-#   - 超时上限提到 360 分钟（GitHub 免费 runner 硬上限）。
-#   - 去掉 `|| make -j1 V=s` 兜底：报错立刻失败，不再默默串行重编拖时间。
+# turbo 版变更（2026-12-25）：
+#   - 检出本仓库 turbo/ 目录：3 个内核 cpufreq/pmdomain 补丁 + 1 个 DTS OPP 表补丁
+#   - DTS 补 1250/1300/1350/1400MHz 四档 turbo OPP（opp15-18）
+#   - 内核补丁：BL31 未解锁时自动 cap 1.2G，解锁 v2 FIP 后放开 turbo 档
+#   - 注意：1.4G 仍需在光猫上刷 turbo v2 FIP 才生效；纯本固件最高按 BL31 能力回落
 
 on:
   workflow_dispatch:
@@ -37,7 +35,7 @@ on:
       flavor:
         description: '版本类型：full=默认全量  clean=纯净版（去掉 passwall/rclone/tcpdump 等插件）'
         required: true
-        default: 'full'
+        default: 'clean'
         type: choice
         options:
           - 'full'
@@ -59,6 +57,9 @@ jobs:
           large-packages: false
           docker-images: true
           swap-storage: true
+
+      - name: 检出本仓库 turbo 补丁
+        uses: actions/checkout@v4
 
       - name: 安装编译依赖
         run: |
@@ -85,6 +86,19 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+
+      - name: 应用 turbo 1.4GHz 超频补丁
+        working-directory: openwrt
+        run: |
+          # 内核侧补丁（编译内核时由 quilt 自动应用到 build_dir）
+          cp ../turbo/607-04-*.patch ../turbo/607-05-*.patch ../turbo/607-06-*.patch target/linux/airoha/patches-6.18/
+          # DTS OPP 表（target 源码树改动，直接 patch，不进 patches 目录）
+          patch -p1 < ../turbo/900-dts-an7581-turbo-1400mhz.patch
+          echo "=== 已落地的内核 turbo 补丁 ==="
+          ls target/linux/airoha/patches-6.18/ | grep -E '607-04|607-05|607-06'
+          echo "=== DTS turbo 档校验（应为 4 个 turbo-mode）==="
+          grep -c 'turbo-mode' target/linux/airoha/dts/an7581.dtsi
+          grep -E 'opp-1400000000|opp18' target/linux/airoha/dts/an7581.dtsi
 
       - name: 生成配置（只编目标设备）
         working-directory: openwrt
@@ -157,7 +171,7 @@ jobs:
       - name: 上传固件
         uses: actions/upload-artifact@v4
         with:
-          name: ponwrt-hg5585f-${{ inputs.device }}
+          name: ponwrt-hg5585f-${{ inputs.device }}-turbo
           path: out/*
           if-no-files-found: error
           retention-days: 30
