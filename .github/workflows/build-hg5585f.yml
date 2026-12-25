@@ -84,6 +84,10 @@ jobs:
       - name: 更新 feeds
         working-directory: openwrt
         run: |
+          # 固定 packages feed 到仍含 lang/rust（Rust 工具链 + airoha-ponctl 编译必需）的提交。
+          # 上游 immortalwrt/packages master 已移除 lang/rust，会导致 ponctl 找不到 rust-package.mk。
+          sed -i 's|^src-git packages .*$|src-git packages https://github.com/immortalwrt/packages.git^1b1c520da8b5249c6c902e42bf6685c21c5e4d55|' feeds.conf.default
+          echo "=== packages feed 固定版本 ===" && grep '^src-git packages' feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
