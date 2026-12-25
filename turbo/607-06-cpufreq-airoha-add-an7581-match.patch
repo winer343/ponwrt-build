@@ -1,0 +1,26 @@
+From: an7581 <an7581@hotmail.com>
+Subject: [PATCH] cpufreq: airoha: also match airoha,an7581 compatible
+
+Ensure airoha-cpufreq matches and cpufreq-dt-platdev blocklists boards
+that declare only "airoha,an7581" in their root compatible string.
+
+--- a/drivers/cpufreq/airoha-cpufreq.c
++++ b/drivers/cpufreq/airoha-cpufreq.c
+@@ -119,6 +119,7 @@
+ };
+ 
+ static const struct of_device_id airoha_cpufreq_match_list[] __initconst = {
++	{ .compatible = "airoha,an7581" },
+ 	{ .compatible = "airoha,an7583" },
+ 	{ .compatible = "airoha,en7581" },
+ 	{},
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -104,6 +104,7 @@
+  * platforms using "operating-points-v2" property.
+  */
+ static const struct of_device_id blocklist[] __initconst = {
++	{ .compatible = "airoha,an7581", },
+ 	{ .compatible = "airoha,an7583", },
+ 	{ .compatible = "airoha,en7581", },
+ 
