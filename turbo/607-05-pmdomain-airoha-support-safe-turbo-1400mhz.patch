@@ -1,0 +1,82 @@
+From: an7581 <an7581@hotmail.com>
+Subject: [PATCH] pmdomain: airoha: guard optional turbo OPP states against BL31 max
+
+Query AIROHA_AVS_OP_GET_MAX_OPP (0xddddddd3) at probe time to detect
+whether TF-A BL31 supports extended turbo OPP indices (> 14, i.e.
+1250-1400 MHz on AN7581/AN7583). Unpatched stock BL31 returns
+ECNT_SIP_E_NOT_SUPPORTED (-2) and has no bounds check in
+en7523_armpll_set(); cap max_smc_state to 14 (1200 MHz) unless BL31
+explicitly reports a valid upper bound in [14, 32], and refuse any
+request above max_smc_state with -EOPNOTSUPP.
+
+--- a/drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c
++++ b/drivers/pmdomain/mediatek/airoha-cpu-pmdomain.c
+@@ -3,6 +3,8 @@
+ #include <linux/arm-smccc.h>
+ #include <linux/bitfield.h>
+ #include <linux/clk-provider.h>
++#include <linux/container_of.h>
++#include <linux/device.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+@@ -15,10 +17,16 @@
+ 						 FIELD_PREP(AIROHA_AVS_OP_MASK, 0x1))
+ #define AIROHA_AVS_OP_GET_FREQ			(AIROHA_AVS_OP_BASE | \
+ 						 FIELD_PREP(AIROHA_AVS_OP_MASK, 0x2))
++#define AIROHA_AVS_OP_GET_MAX_OPP		(AIROHA_AVS_OP_BASE | \
++						 FIELD_PREP(AIROHA_AVS_OP_MASK, 0x3))
++#define AIROHA_AVS_STOCK_MAX_OPP		14
++#define AIROHA_AVS_SANE_MAX_OPP			32
+ 
+ struct airoha_cpu_pmdomain_priv {
++	struct device *dev;
+ 	struct clk_hw hw;
+ 	struct generic_pm_domain pd;
++	unsigned int max_smc_state;
+ };
+ 
+ static int airoha_cpu_pmdomain_clk_determine_rate(struct clk_hw *hw,
+@@ -54,7 +62,16 @@
+ static int airoha_cpu_pmdomain_set_performance_state(struct generic_pm_domain *domain,
+ 						     unsigned int state)
+ {
++	struct airoha_cpu_pmdomain_priv *priv =
++		container_of(domain, struct airoha_cpu_pmdomain_priv, pd);
+ 	struct arm_smccc_res res;
++
++	if (state > priv->max_smc_state) {
++		dev_warn_once(priv->dev,
++			      "CPU OPP state %u exceeds BL31 max %u; update bl31-u-boot.fip to enable turbo frequencies\n",
++			      state, priv->max_smc_state);
++		return -EOPNOTSUPP;
++	}
+ 
+ 	arm_smccc_1_1_invoke(AIROHA_SIP_AVS_HANDLE, AIROHA_AVS_OP_FREQ_DYN_ADJ,
+ 			     0, state, 0, 0, 0, 0, &res);
+@@ -74,11 +91,25 @@
+ 		.flags = CLK_GET_RATE_NOCACHE,
+ 	};
+ 	struct generic_pm_domain *pd;
++	struct arm_smccc_res res;
+ 	int ret;
+ 
+ 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+ 	if (!priv)
+ 		return -ENOMEM;
++
++	priv->dev = dev;
++	arm_smccc_1_1_invoke(AIROHA_SIP_AVS_HANDLE, AIROHA_AVS_OP_GET_MAX_OPP,
++			     0, 0, 0, 0, 0, 0, &res);
++	if (res.a0 >= AIROHA_AVS_STOCK_MAX_OPP &&
++	    res.a0 <= AIROHA_AVS_SANE_MAX_OPP)
++		priv->max_smc_state = res.a0;
++	else
++		priv->max_smc_state = AIROHA_AVS_STOCK_MAX_OPP;
++	dev_info(dev, "BL31 max CPU OPP state: %u (%s)\n",
++		 priv->max_smc_state,
++		 priv->max_smc_state > AIROHA_AVS_STOCK_MAX_OPP ?
++		 "turbo supported" : "stock 1.2 GHz cap");
+ 
+ 	/* Init and register a get-only clk for Cpufreq */
+ 	priv->hw.init = &init;
